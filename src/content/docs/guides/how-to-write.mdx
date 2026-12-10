@@ -1,0 +1,95 @@
+---
+title: Cách viết bài & nhúng diagram
+description: Quy ước thêm chủ đề mới, viết bài bằng Markdown/MDX, nhúng diagram Mermaid hoặc Excalidraw với zoom/pan.
+sidebar:
+  order: 1
+---
+
+## 1. Tạo chủ đề và bài viết mới
+
+1. Đặt bài viết trong thư mục chủ đề dưới `src/content/docs/` (ví dụ `security/`, `system-design/`, `dotnet/`). Tên file dùng chữ thường, không dấu, ngăn cách bằng dấu gạch nối (ví dụ `jwt-validation.mdx`).
+2. Nếu tạo thư mục chủ đề mới, khai báo thêm một nhóm `items: [{ autogenerate: ... }]` trong `sidebar` của `astro.config.mjs`:
+   ```js
+   {
+     label: 'Kiến trúc hệ thống',
+     items: [{ autogenerate: { directory: 'system-design' } }],
+   }
+   ```
+3. Dùng đuôi `.mdx` khi cần nhúng `<DiagramViewer>` hoặc component Starlight (`Aside`, `Tabs`). Đầu mỗi bài đặt `frontmatter`:
+
+```yaml
+---
+title: Cơ chế Token Validation ở tầng Microservice
+description: So sánh Gateway Offloading và Zero Trust qua JWKS caching.
+sidebar:
+  order: 2
+---
+```
+
+- `sidebar.order` nhỏ hơn sẽ đứng trên trong sidebar.
+- Các heading `##` và `###` tự động xuất hiện ở mục lục (**On this page**) bên phải.
+
+## 2. Phong cách trình bày bài viết kỹ thuật
+
+- Viết tiếng Việt rõ ràng, mạch lạc, **giữ nguyên các thuật ngữ kỹ thuật tiếng Anh quen thuộc** (`access token`, `authorization code`, `callback`, `IdP`, `JWKS`, `endpoint`, `cache`, `breakpoint`, `repo`, `commit`) thay vì dịch máy móc.
+- Chèn link tham chiếu thẳng vào code block/file cấu hình hoặc bảng so sánh (trước / sau, ưu / nhược điểm) để khi đọc lại dễ nắm ngay trọng tâm.
+
+## 3. Vẽ diagram bằng Mermaid (zoom / pan / fullscreen)
+
+Trong bài viết dưới `src/content/docs/<chủ-đề>/`, import `DiagramViewer` và truyền đoạn mã Mermaid vào prop `code`. Nhớ đặt nhãn node trong dấu ngoặc kép `"..."` để dùng tiếng Việt có dấu và dấu câu thoải mái:
+
+```mdx
+import DiagramViewer from '../../../components/DiagramViewer.astro';
+
+<DiagramViewer
+  code={`flowchart LR
+    A["FE - SPA"] --> B["API Gateway"]
+    B --> C["Resource Service (Verify JWKS)"]
+  `}
+  caption="Diagram: Luồng xác thực request đi vào hệ thống."
+/>
+```
+
+Người đọc có thể kéo thả để di chuyển, giữ `Ctrl` + cuộn chuột (hoặc bấm `+` / `−`) để phóng to/thu nhỏ, bấm **Vừa khung** hoặc mở **Fullscreen** (`Esc` để thoát).
+
+## 4. Nhúng diagram vẽ từ Excalidraw
+
+1. Vẽ trên Excalidraw → chọn **Export image → SVG** và nhớ bật **Embed scene** để lưu lại cả file SVG lẫn dữ liệu gốc chỉnh sửa về sau.
+2. Lưu file với đuôi `.excalidraw.svg` vào thư mục `public/diagrams/` (ví dụ `public/diagrams/jwt-architecture.excalidraw.svg`).
+3. Nhúng vào bài qua prop `src` (`DiagramViewer` tự xử lý `BASE_URL` khi deploy lên subpath GitHub Pages và tự lọc sạch thẻ/thuộc tính không an toàn qua `DOMParser`):
+
+```mdx
+<DiagramViewer
+  src="/diagrams/jwt-architecture.excalidraw.svg"
+  caption="Kiến trúc xác thực JWT giữa các service."
+/>
+```
+
+## 5. Callout, Code Tabs & Công thức
+
+````mdx
+import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
+
+<Aside type="tip" title="Mẹo debug nhanh">
+  Luôn kiểm tra clock skew và trường aud (audience) khi token hợp lệ chữ ký nhưng vẫn bị trả 401.
+</Aside>
+
+<Tabs>
+  <TabItem label="TypeScript">
+
+  ```ts
+  const valid = expectedNonce === returnedNonce;
+  ```
+
+  </TabItem>
+  <TabItem label="C#">
+
+  ```csharp
+  var valid = string.Equals(expectedNonce, returnedNonce, StringComparison.Ordinal);
+  ```
+
+  </TabItem>
+</Tabs>
+````
+
+Chạy `npm run dev` để xem trực tiếp khi viết bài, hoặc `npm run build && npm run preview` để test full-text search của Pagefind.

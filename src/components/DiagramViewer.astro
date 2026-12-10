@@ -1,0 +1,259 @@
+---
+interface Props {
+  code?: string;
+  src?: string;
+  caption?: string;
+  height?: string;
+}
+
+const { code, src, caption, height = '28rem' } = Astro.props;
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const resolvedSrc = src?.startsWith('/') ? base + src : src;
+---
+
+<figure class="diagram-viewer not-content" data-viewer data-src={resolvedSrc}>
+  <div class="dv-toolbar" role="group" aria-label="Công cụ diagram">
+    <button type="button" data-action="zoom-in" aria-label="Phóng to" title="Phóng to" disabled>+</button>
+    <button type="button" data-action="zoom-out" aria-label="Thu nhỏ" title="Thu nhỏ" disabled>−</button>
+    <button type="button" data-action="reset" disabled>Vừa khung</button>
+    <span class="dv-zoom" data-zoom aria-live="polite">100%</span>
+    <button type="button" data-action="fullscreen" aria-label="Toàn màn hình" title="Toàn màn hình" aria-pressed="false" disabled>⛶</button>
+  </div>
+  <div class="dv-stage" style={`height: ${height}`}>
+    <div class="dv-content"><p class="dv-message" role="status">Đang render diagram…</p></div>
+  </div>
+  {code && <pre class="dv-source" hidden>{code}</pre>}
+  <div class="dv-hint">Kéo để di chuyển · Giữ Ctrl hoặc ⌘ + cuộn chuột để zoom · Nhấn Esc để thoát fullscreen</div>
+  {caption && <figcaption class="dv-caption">{caption}</figcaption>}
+</figure>
+
+<script>
+  import Panzoom from '@panzoom/panzoom';
+
+  let mermaidModule: Promise<typeof import('mermaid').default> | undefined;
+  let mermaidCounter = 0;
+  let closeFullscreen: (() => void) | undefined;
+
+  async function renderMermaid(code: string): Promise<string> {
+    mermaidModule ??= import('mermaid').then(({ default: mermaid }) => {
+      mermaid.initialize({ startOnLoad: false, theme: 'default', securityLevel: 'strict' });
+      return mermaid;
+    });
+
+    const mermaid = await mermaidModule;
+    const { svg } = await mermaid.render(`dv-mermaid-${++mermaidCounter}`, code);
+    return svg;
+  }
+
+  function isPositive(value: number) {
+    return Number.isFinite(value) && value > 0;
+  }
+
+  function parseSafeSvg(markup: string): SVGSVGElement {
+    const doc = new DOMParser().parseFromString(markup, 'image/svg+xml');
+    if (doc.querySelector('parsererror')) throw new Error('File SVG không hợp lệ.');
+
+    const root = doc.documentElement;
+    if (!(root instanceof SVGSVGElement) && root.tagName.toLowerCase() !== 'svg') {
+      throw new Error('Nguồn diagram không phải SVG hợp lệ.');
+    }
+
+    const blockedTags = new Set(['script', 'foreignobject', 'iframe', 'object', 'embed']);
+    for (const element of Array.from(root.querySelectorAll('*'))) {
+      if (blockedTags.has(element.localName.toLowerCase())) {
+        element.remove();
+        continue;
+      }
+
+      for (const attr of Array.from(element.attributes)) {
+        const name = attr.name.toLowerCase();
+        const value = attr.value.trim().toLowerCase();
+        if (name.startsWith('on')) {
+          element.removeAttribute(attr.name);
+        } else if ((name === 'href' || name === 'xlink:href') &&
+          (value.startsWith('javascript:') || value.startsWith('data:text/html'))) {
+          element.removeAttribute(attr.name);
+        }
+      }
+    }
+
+    return document.importNode(root, true) as SVGSVGElement;
+  }
+
+  function normalizeSvg(svg: SVGSVGElement) {
+    const viewBox = svg.getAttribute('viewBox')?.trim().split(/[\s,]+/).map(Number);
+    if (viewBox?.length === 4 && viewBox.every(Number.isFinite) &&
+        isPositive(viewBox[2]) && isPositive(viewBox[3])) {
+      svg.setAttribute('width', String(viewBox[2]));
+      svg.setAttribute('height', String(viewBox[3]));
+    }
+    svg.style.maxWidth = 'none';
+  }
+
+  async function initViewer(viewer: HTMLElement) {
+    const stage = viewer.querySelector<HTMLElement>('.dv-stage')!;
+    const content = viewer.querySelector<HTMLElement>('.dv-content')!;
+    const message = viewer.querySelector<HTMLElement>('.dv-message')!;
+    const zoomReadout = viewer.querySelector<HTMLElement>('[data-zoom]')!;
+    const fullscreenButton = viewer.querySelector<HTMLButtonElement>('[data-action="fullscreen"]')!;
+    const code = viewer.querySelector('.dv-source')?.textContent;
+    let svg: SVGSVGElement;
+
+    try {
+      if (code) {
+        const template = document.createElement('template');
+        template.innerHTML = await renderMermaid(code);
+        const image = template.content.firstElementChild;
+        if (!(image instanceof SVGSVGElement)) throw new Error('Nguồn diagram không phải SVG hợp lệ.');
+        svg = image;
+      } else if (viewer.dataset.src) {
+        const response = await fetch(viewer.dataset.src);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        svg = parseSafeSvg(await response.text());
+      } else {
+        throw new Error('Thiếu nguồn diagram.');
+      }
+
+      normalizeSvg(svg);
+      content.replaceChildren(svg);
+    } catch (error) {
+      message.textContent = 'Không thể hiển thị diagram.';
+      console.error(error);
+      return;
+    }
+
+    const maxScale = 8;
+    const minScale = 0.01;
+
+    function measureFit() {
+      const width = svg.clientWidth;
+      const height = svg.clientHeight;
+      const stageWidth = stage.clientWidth;
+      const stageHeight = stage.clientHeight;
+      if (![width, height, stageWidth, stageHeight].every(isPositive)) return;
+
+      const scale = Math.min(stageWidth / width, stageHeight / height, 1) * 0.94;
+      return {
+        scale,
+        // Panzoom nhân độ dịch chuyển với tỷ lệ thu phóng.
+        x: (stageWidth / scale - width) / 2,
+        y: (stageHeight / scale - height) / 2,
+      };
+    }
+
+    const initialFit = measureFit();
+    const panzoom = Panzoom(svg, {
+      maxScale,
+      minScale: Math.min(minScale, initialFit?.scale ?? minScale),
+      startScale: initialFit?.scale ?? 1,
+      startX: initialFit?.x ?? 0,
+      startY: initialFit?.y ?? 0,
+      origin: '0 0',
+      canvas: true,
+      cursor: 'grab',
+    });
+
+    let isFitted = true;
+
+    function updateZoom() {
+      zoomReadout.textContent = `${Math.round(panzoom.getScale() * 100)}%`;
+    }
+
+    function fit() {
+      const target = measureFit();
+      if (!target) return;
+
+      isFitted = true;
+      panzoom.setOptions({ minScale: Math.min(minScale, target.scale) });
+      panzoom.zoom(target.scale, { animate: false });
+      panzoom.pan(target.x, target.y, { animate: false });
+      updateZoom();
+    }
+
+    function zoomFromCenter(zoom: () => void) {
+      isFitted = false;
+      const previousScale = panzoom.getScale();
+      zoom();
+      const { x, y } = panzoom.getPan();
+      const shift = (1 / panzoom.getScale() - 1 / previousScale) / 2;
+      panzoom.pan(x + stage.clientWidth * shift, y + stage.clientHeight * shift, { animate: true });
+    }
+
+    svg.addEventListener('panzoomzoom', updateZoom);
+    svg.addEventListener('pointerdown', () => { isFitted = false; });
+    updateZoom();
+    stage.addEventListener('wheel', (event) => {
+      if (event.ctrlKey || event.metaKey) {
+        isFitted = false;
+        panzoom.zoomWithWheel(event);
+      }
+    }, { passive: false });
+
+    const resizeObserver = new ResizeObserver(() => {
+      if (isFitted) fit();
+    });
+    resizeObserver.observe(stage);
+
+    function openFullscreen() {
+      closeFullscreen?.();
+      const previousOverflow = document.body.style.overflow;
+      const previousRole = viewer.getAttribute('role');
+      document.body.style.overflow = 'hidden';
+      viewer.classList.add('is-fullscreen');
+      viewer.setAttribute('role', 'dialog');
+      viewer.setAttribute('aria-modal', 'true');
+      fullscreenButton.setAttribute('aria-pressed', 'true');
+      requestAnimationFrame(fit);
+
+      const handleFocusTrap = (event: KeyboardEvent) => {
+        if (event.key !== 'Tab') return;
+        const buttons = Array.from(viewer.querySelectorAll<HTMLButtonElement>('.dv-toolbar button:not([disabled])'));
+        if (buttons.length === 0) return;
+        const first = buttons[0];
+        const last = buttons[buttons.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        } else if (!viewer.contains(document.activeElement)) {
+          event.preventDefault();
+          first.focus();
+        }
+      };
+      document.addEventListener('keydown', handleFocusTrap);
+
+      closeFullscreen = () => {
+        closeFullscreen = undefined;
+        document.removeEventListener('keydown', handleFocusTrap);
+        viewer.classList.remove('is-fullscreen');
+        if (previousRole) viewer.setAttribute('role', previousRole);
+        else viewer.removeAttribute('role');
+        viewer.removeAttribute('aria-modal');
+        fullscreenButton.setAttribute('aria-pressed', 'false');
+        document.body.style.overflow = previousOverflow;
+        fullscreenButton.focus({ preventScroll: true });
+        requestAnimationFrame(fit);
+      };
+    }
+
+    viewer.querySelector('[data-action="zoom-in"]')?.addEventListener('click', () => zoomFromCenter(panzoom.zoomIn));
+    viewer.querySelector('[data-action="zoom-out"]')?.addEventListener('click', () => zoomFromCenter(panzoom.zoomOut));
+    viewer.querySelector('[data-action="reset"]')?.addEventListener('click', fit);
+    fullscreenButton.addEventListener('click', () => {
+      if (viewer.classList.contains('is-fullscreen')) closeFullscreen?.();
+      else openFullscreen();
+    });
+    viewer.querySelectorAll('button').forEach((button) => { button.disabled = false; });
+  }
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') closeFullscreen?.();
+  });
+  window.addEventListener('pagehide', () => closeFullscreen?.());
+
+  document.querySelectorAll<HTMLElement>('[data-viewer]').forEach((viewer) => {
+    void initViewer(viewer);
+  });
+</script>

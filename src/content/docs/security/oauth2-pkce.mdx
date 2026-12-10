@@ -1,0 +1,320 @@
+---
+title: 'OAuth 2.0 Authorization Code + PKCE (`S256`) và `state` Nonce'
+description: Phân tích chi tiết luồng OAuth 2.0 PKCE trên SPA, từ lúc sinh code_verifier/code_challenge đến khi đối chiếu state và đổi authorization code lấy token.
+sidebar:
+  order: 1
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import DiagramViewer from '../../../components/DiagramViewer.astro';
+
+## Bài toán & Động lực
+
+Ứng dụng SPA chạy hoàn toàn trên trình duyệt nên là **public client** theo chuẩn OAuth 2.0: toàn bộ bundle JavaScript đều tải về máy người dùng, vì vậy không thể nhúng cứng `client_secret` ở frontend. Khi cần **đăng nhập và xác thực danh tính người dùng**, OpenID Connect (OIDC) sẽ chạy trên nền OAuth 2.0.
+
+Trước đây, SPA hay dùng **Implicit Flow** (`response_type=token`), nhận thẳng `access_token` qua URL fragment (`#access_token=...`) ngay sau khi redirect từ Identity Provider (IdP). Cách này đẩy token trực tiếp qua trình duyệt nên rất dễ lộ cho script độc hại (XSS), browser extension có quyền đọc URL, hoặc lưu vết ở browser history. Thực hành bảo mật hiện hành (RFC 9700) khuyến nghị SPA chuyển hẳn sang **Authorization Code Flow + PKCE**: URL callback chỉ mang một `authorization code` ngắn hạn dùng 1 lần, còn `access_token` được trao đổi kín qua **token endpoint** (`/oauth2/token`).
+
+### Tấn công Authorization Code Interception
+
+Trong kịch bản **Authorization Code Interception**, attacker chặn trộm tham số `code` trên URL redirect trước khi app hợp lệ kịp sử dụng:
+- Trên trình duyệt: `code` có thể bị rò qua browser history, `Referer` header, log proxy hoặc một browser extension độc hại.
+- Trên mobile / desktop app: hệ điều hành cho phép nhiều app đăng ký cùng custom URI scheme (ví dụ `myapp://callback`), dẫn tới app giả mạo có thể hứng nhầm `code` từ OS.
+
+**PKCE** (*Proof Key for Code Exchange*, RFC 7636) giải quyết triệt để vấn đề này bằng cách buộc mỗi request đăng nhập gắn chặt `code` với một chuỗi bí mật dùng 1 lần do chính client sinh ra: có trộm được `code` mà không có chuỗi bí mật đó thì không thể đổi lấy token. *(Lưu ý: PKCE chống lộ `code` trên đường truyền/redirect, còn XSS chạy trực tiếp trong cùng origin của SPA vẫn đọc được dữ liệu JavaScript chạm tới.)*
+
+## Cơ chế mật mã học của PKCE
+
+Client tự sinh một chuỗi ngẫu nhiên gọi là `code_verifier` (dài 43–128 ký tự thuộc tập ký tự URL-safe). Cách chuẩn là sinh **32 byte ngẫu nhiên** bằng Web Crypto CSPRNG rồi encode **base64url** (bỏ dấu `=`), thu được đúng **43 ký tự** với 256-bit entropy.
+
+Từ `code_verifier`, client băm một chiều bằng SHA-256 để tạo `code_challenge`:
+
+```text
+code_challenge = base64url(SHA-256(code_verifier))
+```
+
+- Ở bước **`/authorize`**: client chỉ gửi **`code_challenge`** + **`code_challenge_method=S256`** (tuyệt đối không gửi `code_verifier`). IdP lưu tạm cặp `(authorization_code ↔ code_challenge, S256, redirect_uri)`.
+- Ở bước **`/token`**: client (hoặc Auth Backend/BFF) gửi kèm **`authorization_code`** và **`code_verifier`** gốc. IdP tự tính lại `base64url(SHA-256(code_verifier))` và so sánh với `code_challenge` đã lưu — khớp mới cấp `access_token` / `id_token` / `refresh_token`.
+
+Không dùng `plain` (`code_challenge = code_verifier`), vì bất kỳ bên nào quan sát được URL `/authorize` sẽ có luôn `code_verifier`. Luôn dùng `S256` và fail closed nếu IdP không hỗ trợ.
+
+<DiagramViewer
+  code={`flowchart LR
+    A["1. FE - SPA sinh 32 byte ngẫu nhiên"] --> B["2. Encode base64url -> code_verifier (43 ký tự)"]
+    B --> C["3. Hash một chiều SHA-256 + base64url -> code_challenge"]
+    C --> D["4. Gửi code_challenge + S256 lên /authorize"]
+    B --> E["5. Giữ kín code_verifier trong sessionStorage"]
+    D --> F["IdP cấp authorization code gắn chặt với code_challenge"]
+    E --> G["6. Gửi code + code_verifier lên /token"]
+    F --> G
+    G --> H{"IdP kiểm tra: SHA-256(code_verifier) == code_challenge?"}
+    H -- "Khớp" --> I["Cấp access_token, id_token, refresh_token"]
+    H -- "Sai / thiếu code_verifier" --> J["400 invalid_grant -> từ chối đổi token"]
+  `}
+  caption="Diagram 1: Cơ chế mật mã học S256 của PKCE giúp vô hiệu hóa authorization code nếu bị đánh cắp."
+/>
+
+## Luồng End-to-End qua 3 giai đoạn
+
+1. **Giai đoạn 1 — Khởi tạo PKCE & `state` Nonce:** `FE - SPA` lấy cấu hình OAuth2 (nếu tách backend BFF), sinh mới cặp `(code_verifier, code_challenge)` và một `state_nonce` độc lập. Cả `code_verifier` và `state_nonce` được lưu vào **`sessionStorage`** (gắn với tab trình duyệt hiện tại). Giá trị `state` gửi đi có thể là chuỗi nonce thuần hoặc JSON encode base64 chứa `{ Action, Lang, Nonce }`.
+2. **Giai đoạn 2 — Redirect sang Identity Provider (`/authorize`):** Trình duyệt điều hướng tới IdP mang theo `response_type=code`, `client_id`, `redirect_uri`, `code_challenge`, `code_challenge_method=S256` và `state`. Sau khi người dùng đăng nhập thành công, IdP redirect về `redirect_uri` kèm `?code=...&state=...`.
+3. **Giai đoạn 3 — Verify `state` ở Callback & Đổi Token kèm `code_verifier`:** Trang callback đọc và **xóa ngay** `code_verifier` + `state_nonce` khỏi `sessionStorage` (one-time use), đối chiếu `state` trả về khớp `state_nonce` để chặn CSRF, rồi gửi `code` + `code_verifier` lên `Auth Backend (BFF)` (hoặc trực tiếp tới `/oauth2/token`). IdP xác minh hash `S256`, nếu hợp lệ mới cấp token và thiết lập phiên đăng nhập.
+
+<DiagramViewer
+  code={`sequenceDiagram
+    autonumber
+    actor User as Người dùng (Browser)
+    participant FE as FE - SPA
+    participant Store as Browser sessionStorage
+    participant BFF as Auth Backend (BFF)
+    participant IdP as Identity Provider (IdP)
+    participant DB as Database & Redis Session
+
+    Note over User,IdP: GIAI ĐOẠN 1 - Khởi tạo PKCE & CSRF state nonce
+    User->>FE: Bấm Sign In (/signin)
+    FE->>BFF: GET /api/auth/idp-config (lấy authorizeUri, clientId, redirectUri)
+    BFF-->>FE: Trả về cấu hình OAuth2
+    FE->>FE: Sinh code_verifier (32 bytes -> 43 ký tự base64url)
+    FE->>FE: Tính code_challenge = base64url(SHA-256(code_verifier))
+    FE->>FE: Sinh state_nonce ngẫu nhiên
+    FE->>Store: Lưu tạm code_verifier & state_nonce (chỉ sống trong tab này)
+
+    Note over User,IdP: GIAI ĐOẠN 2 - Redirect sang IdP (chỉ gửi code_challenge)
+    FE->>IdP: Redirect /authorize?response_type=code&code_challenge=...&code_challenge_method=S256&state=...
+    IdP->>IdP: Lưu tạm (authorization_code <-> code_challenge, S256, redirect_uri)
+    User->>IdP: Nhập credentials / MFA trên trang IdP
+    IdP-->>FE: 302 Redirect về /callback?code=AUTH_CODE&state=STATE
+
+    Note over User,DB: GIAI ĐOẠN 3 - Verify CSRF state & Token Exchange
+    FE->>Store: Đọc và XÓA NGAY state_nonce, code_verifier (one-time use)
+    FE->>FE: Đối chiếu returned_nonce === expected_nonce
+    alt state không khớp hoặc thiếu code_verifier
+        FE-->>User: Hủy luồng & redirect về /signin
+    else Hợp lệ
+        FE->>BFF: POST /api/auth/sign-in (code, codeVerifier)
+        BFF->>BFF: Điều phối lệnh đăng nhập (codeVerifier có JsonIgnore, không ghi log)
+        BFF->>IdP: POST /oauth2/token (grant_type=authorization_code, code, code_verifier, redirect_uri, client_id/secret)
+        IdP->>IdP: Tính lại base64url(SHA-256(code_verifier)) và đối chiếu code_challenge
+        alt Hash khớp & code chưa dùng
+            IdP-->>BFF: 200 OK (access_token, id_token, refresh_token)
+            BFF->>DB: Kiểm tra User/Role trong DB & tạo Session trong Redis
+            BFF-->>FE: 200 OK (session / access_token)
+            FE-->>User: Chuyển hướng trang chính (/dashboard)
+        else Hash sai hoặc code replay
+            IdP-->>BFF: 400 invalid_grant
+            BFF-->>FE: 401 / 400 Lỗi xác thực
+            FE-->>User: Hiển thị lỗi đăng nhập
+        end
+    end
+  `}
+  caption="Diagram 2: Sequence flow end-to-end giữa FE - SPA, Auth Backend (BFF) và Identity Provider (IdP)."
+/>
+
+## Kiến trúc thành phần & Điểm đặt Breakpoint khi Debug
+
+<DiagramViewer
+  code={`flowchart LR
+    subgraph FE["FE - SPA (Browser)"]
+      F1["SignInPage: Khởi tạo flow"]
+      F2["pkceUtils: Sinh verifier, challenge, nonce"]
+      F3["CallbackPage: Guard StrictMode, check state, đọc sessionStorage"]
+      F4["authApi: Gửi code + codeVerifier lên Backend"]
+      F1 --> F2 --> F3 --> F4
+    end
+
+    subgraph BE["Auth Backend (BFF)"]
+      B1["AuthController: Nhận POST /api/auth/sign-in"]
+      B2["SignInHandler: Xử lý command (ẩn codeVerifier khỏi log)"]
+      B3["OAuthTokenClient: POST form-urlencoded (+ code_verifier)"]
+      B4["SessionManager: Check User/Role & lưu Redis Session"]
+      B1 --> B2 --> B3 --> B4
+    end
+
+    subgraph IDP["Identity Provider (IdP)"]
+      I1["/oauth2/authorize (cấp authorization code)"]
+      I2["/oauth2/token (verify S256 & cấp JWT)"]
+    end
+
+    F2 -- "Redirect + code_challenge + state" --> I1
+    I1 -- "Callback ?code + state" --> F3
+    F4 -- "POST /api/auth/sign-in" --> B1
+    B3 -- "Form POST + code + code_verifier" --> I2
+    I2 -- "Access / ID / Refresh Token" --> B3
+  `}
+  caption="Diagram 3: Bản đồ thành phần giúp khoanh vùng nhanh vị trí đặt breakpoint khi debug local."
+/>
+
+| Thành phần | Vị trí đặt breakpoint | Nội dung cần kiểm tra |
+| --- | --- | --- |
+| `FE - SPA` | Trước dòng `location.assign(url)` ở trang Sign In | `code_verifier` (43 ký tự), `code_challenge_method=S256`, `state` đã encode, và **chỉ có `code_challenge`** trên URL redirect (không lộ `code_verifier`). |
+| `FE - SPA` | Đầu hàm `handleCallback` ở trang Callback | `hasProcessedRef` đã chặn React StrictMode chạy 2 lần chưa; `sessionStorage` đã bị xóa ngay sau khi đọc chưa; `returnedNonce === expectedNonce` có khớp không. |
+| `Auth Backend (BFF)` | Trong `SignInHandler` trước khi serialize log & trước `POST /token` | `code_verifier` có được truyền đúng xuống `OAuthTokenClient` không; log request/command có bị lọt raw `code_verifier` không (`[JsonIgnore]`). |
+| `OAuthTokenClient` | Ngay chỗ đóng gói `FormUrlEncodedContent` gửi IdP | `redirect_uri` gửi lên `/token` có khớp từng ký tự với lúc gọi `/authorize` không; field `code_verifier` có đi cùng `code` không. |
+
+## Code tham khảo tối giản
+
+### 1. Sinh `code_verifier`, `code_challenge` và `state` bằng Web Crypto API (`pkce.ts`)
+
+```ts
+export function base64UrlEncode(bytes: Uint8Array): string {
+  const binary = Array.from(bytes, (byte) => String.fromCharCode(byte)).join('');
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+export function generateCodeVerifier(): string {
+  return base64UrlEncode(crypto.getRandomValues(new Uint8Array(32)));
+}
+
+export async function generateCodeChallenge(verifier: string): Promise<string> {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+  return base64UrlEncode(new Uint8Array(hash));
+}
+
+export function generateStateNonce(): string {
+  return base64UrlEncode(crypto.getRandomValues(new Uint8Array(16)));
+}
+
+export const transactionKey = 'oauth-pkce-transaction';
+
+export async function startAuthorization(
+  authorizationEndpoint: string,
+  clientId: string,
+  redirectUri: string,
+): Promise<void> {
+  const verifier = generateCodeVerifier();
+  const nonce = generateStateNonce();
+  const challenge = await generateCodeChallenge(verifier);
+
+  const url = new URL(authorizationEndpoint);
+  url.searchParams.set('response_type', 'code');
+  url.searchParams.set('client_id', clientId);
+  url.searchParams.set('redirect_uri', redirectUri);
+  url.searchParams.set('code_challenge', challenge);
+  url.searchParams.set('code_challenge_method', 'S256');
+  url.searchParams.set('state', btoa(JSON.stringify({ Action: 'signin', Nonce: nonce })));
+
+  sessionStorage.setItem(transactionKey, JSON.stringify({ verifier, nonce }));
+  location.assign(url);
+}
+```
+
+### 2. Xử lý Callback trong React SPA (One-time read + StrictMode guard)
+
+```tsx
+import { useEffect, useRef, useState } from 'react';
+import { transactionKey } from './pkce';
+
+async function completeAuthorization(): Promise<void> {
+  // Đọc và xóa ngay để đảm bảo mỗi transaction chỉ dùng đúng 1 lần
+  const stored = sessionStorage.getItem(transactionKey);
+  sessionStorage.removeItem(transactionKey);
+
+  const url = new URL(location.href);
+  const stateParam = url.searchParams.get('state');
+  const code = url.searchParams.get('code');
+  const hasError = url.searchParams.has('error');
+
+  for (const key of ['code', 'state', 'error', 'error_description', 'error_uri']) {
+    url.searchParams.delete(key);
+  }
+  history.replaceState(history.state, '', url);
+
+  if (!stored || !stateParam) throw new Error('Thiếu dữ liệu giao dịch OAuth.');
+  const saved: { nonce?: string; verifier?: string } = JSON.parse(stored);
+  const returned: { Nonce?: string } = JSON.parse(atob(stateParam));
+
+  if (!saved.nonce || returned.Nonce !== saved.nonce || !saved.verifier) {
+    throw new Error('state nonce không khớp — từ chối để chống CSRF.');
+  }
+  if (hasError || !code) throw new Error('Không nhận được authorization code hợp lệ.');
+
+  const response = await fetch('/api/auth/sign-in', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code, codeVerifier: saved.verifier }),
+  });
+  if (!response.ok) throw new Error('Đổi token thất bại.');
+}
+
+export function AuthorizationCallback() {
+  const hasProcessedRef = useRef(false);
+  const [status, setStatus] = useState('Đang xác thực callback...');
+
+  useEffect(() => {
+    if (hasProcessedRef.current) return;
+    hasProcessedRef.current = true;
+
+    void completeAuthorization().then(
+      () => setStatus('Đăng nhập thành công.'),
+      () => setStatus('Xác thực thất bại. Vui lòng thử lại.'),
+    );
+  }, []);
+
+  return <p role="status">{status}</p>;
+}
+```
+
+### 3. Đổi `authorization code` tại Auth Backend (BFF)
+
+```ts
+type ExchangeInput = {
+  code: string;
+  codeVerifier: string;
+};
+
+type OAuthConfig = {
+  tokenEndpoint: string;
+  clientId: string;
+  clientSecret?: string;
+  redirectUri: string;
+};
+
+export async function exchangeCode(
+  { code, codeVerifier }: ExchangeInput,
+  config: OAuthConfig,
+): Promise<unknown> {
+  const body = new URLSearchParams({
+    grant_type: 'authorization_code',
+    client_id: config.clientId,
+    redirect_uri: config.redirectUri,
+    code,
+    code_verifier: codeVerifier,
+  });
+
+  if (config.clientSecret) {
+    body.set('client_secret', config.clientSecret);
+  }
+
+  const response = await fetch(config.tokenEndpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body,
+    redirect: 'error',
+  });
+
+  if (!response.ok) throw new Error('IdP từ chối authorization code.');
+  return response.json();
+}
+```
+
+Nếu triển khai ở **.NET / C#**, nhớ gắn `[JsonIgnore]` (cả `System.Text.Json` lẫn `Newtonsoft.Json` nếu project dùng cả hai) lên property `CodeVerifier` trên Command/DTO để tránh helper kiểu `command.GetJson()` vô tình ghi `code_verifier` vào log hệ thống, đồng thời vẫn đưa tường minh `code_verifier` vào `FormUrlEncodedContent` khi gọi `/oauth2/token`.
+
+## Các bẫy bảo mật thường gặp
+
+<Aside type="caution" title="Dùng sessionStorage thay vì localStorage và luôn one-time use">
+  Lưu `code_verifier` và `state_nonce` trong `sessionStorage` để giới hạn vòng đời theo đúng tab hiện tại (`localStorage` tồn tại vĩnh viễn và chia sẻ giữa mọi tab cùng origin). Ở callback, đọc ra và **gọi `removeItem` ngay lập tức** để reload trang hoặc back browser không dùng lại transaction cũ.
+</Aside>
+
+<Aside type="tip" title="Phân biệt rõ: PKCE chống trộm code, state chống CSRF, OIDC nonce chống replay ID token">
+  Nhiều dev hay gộp chung rồi bỏ bớt một tham số:
+  - **PKCE (`code_verifier` / `code_challenge`)**: ngăn kẻ tấn công đổi `authorization_code` trộm được sang token.
+  - **`state` (kèm random nonce)**: buộc callback phải khớp với phiên do chính tab trình duyệt đó khởi tạo, chống login CSRF.
+  - **OIDC `nonce`**: gắn trong `id_token` để chống replay `id_token`.
+</Aside>
+
+<Aside type="caution" title="Tuyệt đối không log code_verifier và không hạ xuống plain">
+  Luôn ép dùng `code_challenge_method=S256`. Không ghi `code_verifier` vào console log, structured logger, APM trace hay request URL; xóa `code` và `state` khỏi thanh địa chỉ bằng `history.replaceState` ngay sau khi đọc ở callback.
+</Aside>
+
+---
+
+*Tài liệu tham khảo chuẩn: [RFC 7636 (PKCE)](https://www.rfc-editor.org/rfc/rfc7636) và [RFC 9700 (OAuth 2.0 Security Best Current Practice)](https://www.rfc-editor.org/rfc/rfc9700).*

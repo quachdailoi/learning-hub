@@ -1,0 +1,32 @@
+---
+title: Learning Hub — Ghi chép kỹ thuật cá nhân
+description: Kho ghi chép tiếng Việt về bảo mật, xác thực, kiến trúc hệ thống, kèm diagram zoom/pan và tìm kiếm nhanh.
+template: splash
+hero:
+  tagline: Tổng hợp kiến thức kỹ thuật thực chiến — đọc lại nhanh, dễ hình dung qua diagram tương tác và ví dụ code chuẩn.
+  actions:
+    - text: Đọc bài OAuth 2.0 & PKCE
+      link: ./security/oauth2-pkce/
+      icon: right-arrow
+      variant: primary
+    - text: Cách viết bài & nhúng diagram
+      link: ./guides/how-to-write/
+      variant: secondary
+---
+
+import { Card, CardGrid } from '@astrojs/starlight/components';
+
+<CardGrid>
+  <Card title="Bảo mật & Xác thực">
+    Hệ thống hóa OAuth 2.0, OIDC, PKCE, JWT Validation, Session và các lỗ hổng thực tế thường gặp.
+  </Card>
+  <Card title="Kiến trúc & Hệ thống">
+    Phân tích ranh giới tin cậy (trust boundary), luồng dữ liệu giữa SPA, BFF, API Gateway và Microservices.
+  </Card>
+  <Card title="Diagram Zoom / Pan / Fullscreen">
+    Xem diagram Mermaid và Excalidraw SVG mượt mà: cuộn phóng to, kéo thả, vừa khung và bật toàn màn hình.
+  </Card>
+  <Card title="Full-text Search (Pagefind)">
+    Nhấn Ctrl + K để tìm nhanh thuật ngữ, đoạn code hay ghi chú cũ ngay trên trang tĩnh.
+  </Card>
+</CardGrid>

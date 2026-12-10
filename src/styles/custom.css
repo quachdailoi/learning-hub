@@ -1,0 +1,119 @@
+:root {
+  --sl-font: 'Be Vietnam Pro', system-ui, sans-serif;
+  --sl-font-mono: 'JetBrains Mono', monospace;
+  --sl-content-width: 50rem;
+}
+
+.sl-markdown-content {
+  line-height: 1.75;
+}
+
+.diagram-viewer {
+  position: relative;
+  margin: 1.5rem 0;
+  overflow: hidden;
+  border: 1px solid var(--sl-color-gray-5);
+  border-radius: 0.75rem;
+  background: #ffffff;
+}
+
+.diagram-viewer .dv-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.375rem;
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--sl-color-gray-5);
+  background: var(--sl-color-bg-nav);
+  color: var(--sl-color-white);
+}
+
+.diagram-viewer .dv-toolbar button {
+  min-width: 2rem;
+  height: 2rem;
+  padding: 0 0.5rem;
+  border: 1px solid var(--sl-color-gray-4);
+  border-radius: 0.4rem;
+  background: var(--sl-color-bg);
+  color: inherit;
+  font: inherit;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+
+.diagram-viewer .dv-toolbar button:enabled:hover,
+.diagram-viewer .dv-toolbar button[aria-pressed='true'] {
+  background: var(--sl-color-gray-6);
+}
+
+.diagram-viewer .dv-toolbar button:disabled {
+  cursor: default;
+  opacity: 0.65;
+}
+
+.diagram-viewer .dv-toolbar button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.diagram-viewer .dv-zoom {
+  min-width: 5ch;
+  text-align: center;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.diagram-viewer .dv-stage {
+  width: 100%;
+  height: 28rem;
+  overflow: hidden;
+  background: #ffffff;
+  color: #0f172a;
+}
+
+.diagram-viewer .dv-content {
+  width: 100%;
+  height: 100%;
+}
+
+.diagram-viewer .dv-content svg {
+  display: block;
+  max-width: none;
+  transform-box: border-box;
+  transform-origin: 0 0;
+}
+
+.diagram-viewer .dv-message {
+  padding: 0.75rem;
+}
+
+.diagram-viewer .dv-hint,
+.diagram-viewer .dv-caption {
+  padding: 0.4rem 0.75rem;
+  border-top: 1px solid var(--sl-color-gray-5);
+  background: var(--sl-color-bg-nav);
+  color: var(--sl-color-gray-2);
+  font-size: 0.75rem;
+}
+
+.diagram-viewer .dv-caption {
+  color: var(--sl-color-white);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.diagram-viewer.is-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  border-radius: 0;
+}
+
+.diagram-viewer.is-fullscreen .dv-stage {
+  flex: 1 1 0;
+  min-height: 0;
+}
